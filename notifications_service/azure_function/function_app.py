@@ -29,7 +29,7 @@ ACS_EMAIL_SENDER = os.environ.get("AZURE_ACS_EMAIL_SENDER", "DoNotReply@a0c2117c
 SMS_THROTTLE_PERCENTAGE = int(os.environ.get("SMS_THROTTLE_PERCENTAGE", "5"))
 
 # Demo knob: Azure Communication Services is currently blocked at the subscription level
-# (SubscriptionBlocked for email, Unauthorized for SMS — see docs/deployer/runbook.md and
+# (SubscriptionBlocked for email, Unauthorized for SMS — see catapult-service's relibank_deployer/docs/runbook.md and
 # ticket-maker/2026-07-15-relibank-notification-delivery-failures). While that's unresolved,
 # simulate sends instead of calling ACS so the pipeline stays demonstrably healthy. Flip to
 # false per-environment once ACS is confirmed fixed there — the real ACS code paths below are
