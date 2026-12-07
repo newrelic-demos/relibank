@@ -90,57 +90,53 @@ def test_plan_regression_index_restored_after_run():
 
 
 @_live
-def test_plan_regression_retries_when_drop_blocked():
-    """DROP INDEX retries under a short lock timeout when another session holds a table lock."""
+def test_plan_regression_kills_lock_holder_and_drops_index():
+    """A session holding a table lock must not stop the scenario: it is killed and the drop succeeds."""
     blocker = pyodbc.connect(CONNECTION_STRING, autocommit=False)
     try:
         blocker.execute("BEGIN TRAN; SELECT TOP 1 * FROM BankTransactions WITH (TABLOCKX, HOLDLOCK);")
-        resp = requests.post(f"{API}/plan-regression/start", params={"duration": 30}, timeout=10)
+        resp = requests.post(f"{API}/plan-regression/start", params={"duration": 60}, timeout=10)
         assert resp.status_code == 200, resp.text
-        time.sleep(10)
+        started = resp.json()
+        assert started["preflight_orphan_check"]["killed"], started["preflight_orphan_check"]
+        time.sleep(30)
         snap = requests.get(f"{API}/plan-regression/status", timeout=10).json()
-        assert snap["stats"].get("drop_attempts", 0) > 1 or snap["stats"].get("drop_lock_timeouts", 0) > 0, snap
+        assert snap["stats"].get("index_dropped") is True, snap
     finally:
-        blocker.rollback()
-        blocker.close()
+        try:
+            blocker.close()
+        except Exception:
+            pass  # already severed by the KILL
     _wait_until_idle()
+    assert requests.get(f"{API}/plan-regression/status", timeout=10).json()["index_present"] is True
 
 
 @_live
-def test_dbmatrix_orphan_guard_detects_and_clears_stuck_session():
-    """Exercises the orphan-session find/kill logic directly against a real stuck session,
-    reproducing the actual incident profile (ASYNC_NETWORK_IO + an OBJECT lock on
-    BankTransactions, from an undrained result set). Calls the service's own functions
-    in-process rather than through the HTTP API: the deployed service runs in a separate
-    process/pod this test can't threshold-patch from here, so this verifies the DMV
-    query/KILL logic itself, not the HTTP wiring (covered by the status-field checks above).
-    """
+@pytest.mark.parametrize("profile", ["async_network_io", "idle_in_transaction"])
+def test_dbmatrix_clear_kills_any_lock_holder(profile):
+    """The clear kills every session holding a lock on BankTransactions, whatever its state: an undrained
+    result set (ASYNC_NETWORK_IO) and a sleeping session with an open transaction. Calls the service's own
+    functions in-process rather than through the HTTP API."""
     try:
         from scenario_service import scenario_service as svc
     except ImportError:
         pytest.skip("scenario_service module not importable from this test environment")
 
-    original_threshold = svc.DBMATRIX_ORPHAN_WAIT_THRESHOLD_SECONDS
-    svc.DBMATRIX_ORPHAN_WAIT_THRESHOLD_SECONDS = 2  # don't wait the real 5 minutes in CI
-
-    orphan = pyodbc.connect(CONNECTION_STRING, autocommit=True, timeout=10)
-    orphan_cursor = orphan.cursor()
+    holder = pyodbc.connect(CONNECTION_STRING, autocommit=True, timeout=10)
     try:
-        orphan_cursor.execute("BEGIN TRAN; SELECT * FROM BankTransactions WITH (HOLDLOCK);")
-        # Deliberately never fetch -- the undrained result set is what puts the session into
-        # ASYNC_NETWORK_IO, same as the real leaked connections that caused this.
-        time.sleep(5)  # longer than the patched 2s threshold
+        cursor = holder.execute("BEGIN TRAN; SELECT * FROM BankTransactions WITH (HOLDLOCK);")
+        if profile == "idle_in_transaction":
+            cursor.fetchall()  # drain it: sleeping with an open transaction, no active request
+        # else: never fetch, so the session sits in ASYNC_NETWORK_IO
+        time.sleep(2)
 
-        found = svc._dbmatrix_find_orphan_sessions()
-        assert found, "expected the stuck session to be detected"
-
+        holders = svc._dbmatrix_find_lock_holders()
+        assert holders, "expected the lock holder to be detected"
         cleared = svc._dbmatrix_clear_orphan_sessions()
-        assert cleared["killed"], cleared
-        assert not cleared["kill_errors"], cleared
+        assert cleared["killed"] and not cleared["kill_errors"], cleared
+        assert not cleared["remaining"], cleared
     finally:
-        svc.DBMATRIX_ORPHAN_WAIT_THRESHOLD_SECONDS = original_threshold
         try:
-            orphan_cursor.close()
-            orphan.close()
+            holder.close()
         except Exception:
-            pass  # likely already severed by the KILL above
+            pass  # already severed by the KILL
