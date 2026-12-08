@@ -54,11 +54,15 @@ endpoints (plus the `index.html` UI):
   reports 60 s deltas, so the plan needs two scrapes) with the index in place, so monitoring records the index-seek plan
   before the drop and shows the later scan as a plan-hash change (`stats.phase`: baseline, dropping, regression;
   `baseline_iterations`). Act 2 (Ledger lock-contention) and act 1 (network/DNS chaos) are tracked on other tickets and are
-  not part of this service yet. Both scenarios also run an orphan-session guard before start and after stop/expiry/exception
-  (`_dbmatrix_clear_orphan_sessions`, `DBMATRIX_ORPHAN_WAIT_THRESHOLD_SECONDS = 300`): it `KILL`s any session stuck in
-  `ASYNC_NETWORK_IO` for 5+ minutes while holding an `OBJECT` lock on `BankTransactions`/`Merchants` — the exact profile
-  behind 3 real incidents where an unrelated leaked session silently blocked every `DROP INDEX` retry for the whole run —
-  and records what it found/killed in `preflight_orphan_check`/`postflight_orphan_check` in `/status`. `/db-matrix/reset`
+  not part of this service yet. Both scenarios also run a lock-holder guard before start and after stop/expiry/exception
+  (`_dbmatrix_clear_orphan_sessions`): it `KILL`s every other user session holding a granted `OBJECT` lock on
+  `BankTransactions`/`Merchants`, whatever its state (up to 3 passes). This is a demo database and the scenario outranks
+  whatever else holds those tables, so there is no age threshold and no refuse-to-start path. It exists because leaked
+  sessions (an `ASYNC_NETWORK_IO` result set, or a sleeping session with an open transaction, e.g. a db-360 contender that
+  outlived `_shutdown_db360`) silently blocked every `DROP INDEX` retry for a whole run; the same clear runs at the end of
+  `_shutdown_db360` and again from the plan-regression drop-retry loop (timeouts 1, 2, then every 3rd), which records what it
+  killed in `stats.drop_blockers`. It records what it found/killed in `preflight_orphan_check`/`postflight_orphan_check` in `/status`
+  (`remaining` lists anything that survived). Killed app sessions (e.g. transaction-service) reconnect on their own. `/db-matrix/reset`
   runs the same clear before restoring the index. Detection query notes, both confirmed live against real stuck sessions
   in sandbox: `sys.dm_exec_requests.wait_time` is the *current* wait instance's duration, not the request's total age — it
   cycles in the 100-2000ms range even for a session stuck over an hour, so the threshold check uses `start_time` instead.
