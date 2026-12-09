@@ -40,6 +40,16 @@ See [`tests/README.md`](tests/README.md) for the end-to-end test suite (setup, r
 what's covered) and [catapult-service's testing-runbook.md](https://github.com/newrelic/catapult-service/blob/main/relibank_deployer/docs/testing-runbook.md) for
 deployer-specific validation.
 
+Run the suite locally against your branch before requesting review, and call out any new tests
+in the PR:
+
+```bash
+cd tests && ./run_tests.sh
+```
+
+For anything the suite doesn't cover, check the **Demo Engineering Confluence runbooks** (link to
+be added).
+
 ## Formatting
 
 Python: `ruff format` before committing.
@@ -59,6 +69,9 @@ make sure it stays compatible with catapult-service's native `post-deployment-te
 `post-deployment-frontend-tests` jobs, since those are what actually exercise this code now.
 
 ## PR norms
+
+Use the pull request template and fill in every section: list each change with why you made it,
+and link the passing CI run (plus screenshots where they apply) as evidence.
 
 Keep planted-behavior changes deliberate, not incidental — call out in the PR description if a
 change alters what a live demo shows. Small, scoped PRs per service are preferred over
