@@ -17,6 +17,7 @@ venv/
 *.tar
 *.log
 .vscode/
+*.code-workspace
 *.cache
 model/
 todos.md
