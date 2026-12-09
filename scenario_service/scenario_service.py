@@ -1516,6 +1516,8 @@ def _shutdown_db360() -> None:
 
         DB360_STATE["running"] = False
         DB360_STATE["workers"] = []
+        # db-360's contender/blocker connections can outlive the join above and keep a lock on BankTransactions.
+        _dbmatrix_clear_orphan_sessions()
 
 
 def _db360_status_snapshot() -> Dict[str, Any]:
@@ -1776,47 +1778,63 @@ def _dbmatrix_restore_index() -> Optional[str]:
         return type(exc).__name__
 
 
-DBMATRIX_ORPHAN_WAIT_THRESHOLD_SECONDS = 300  # see CLAUDE.md: incidents observed at 10min-4hr+
+DBMATRIX_CLEAR_PASSES = 3  # a killed holder's connection pool can reacquire a lock before the next pass
 
 
-def _dbmatrix_find_orphan_sessions() -> Optional[List[int]]:
-    """Session IDs stuck in ASYNC_NETWORK_IO holding an OBJECT lock on BankTransactions/Merchants
-    for at least DBMATRIX_ORPHAN_WAIT_THRESHOLD_SECONDS. None if the database can't be reached.
-    Built fresh per call (not a module-level constant) so the threshold stays patchable in tests."""
-    # Uses r.start_time (not wait_time) and OBJECT_ID() (not OBJECT_NAME()) -- see CLAUDE.md.
-    sql = f"""
-        SELECT DISTINCT r.session_id
-        FROM sys.dm_exec_requests AS r
-        INNER JOIN sys.dm_tran_locks AS l ON l.request_session_id = r.session_id
-        WHERE r.wait_type = 'ASYNC_NETWORK_IO'
-          AND DATEDIFF(SECOND, r.start_time, GETDATE()) >= {DBMATRIX_ORPHAN_WAIT_THRESHOLD_SECONDS}
-          AND l.resource_type = 'OBJECT'
+def _dbmatrix_find_lock_holders() -> Optional[List[Dict[str, Any]]]:
+    """Every other session holding a granted OBJECT lock on BankTransactions/Merchants, whatever its state.
+    Any such lock blocks the index drop. None if the database can't be reached."""
+    sql = """
+        SELECT DISTINCT s.session_id, s.status, s.program_name, s.host_name, s.open_transaction_count,
+               DATEDIFF(SECOND, s.last_request_end_time, GETDATE()) AS idle_seconds,
+               r.wait_type, l.request_mode
+        FROM sys.dm_tran_locks AS l
+        INNER JOIN sys.dm_exec_sessions AS s ON s.session_id = l.request_session_id
+        LEFT JOIN sys.dm_exec_requests AS r ON r.session_id = s.session_id
+        WHERE l.resource_type = 'OBJECT'
           AND l.resource_database_id = DB_ID()
-          AND l.resource_associated_entity_id IN (OBJECT_ID('dbo.BankTransactions'), OBJECT_ID('dbo.Merchants'));
+          AND l.resource_associated_entity_id IN (OBJECT_ID('dbo.BankTransactions'), OBJECT_ID('dbo.Merchants'))
+          AND l.request_status = 'GRANT'
+          AND s.is_user_process = 1
+          AND s.session_id <> @@SPID;
     """
     try:
         with _dbmatrix_connect(autocommit=True) as conn:
-            return [int(row[0]) for row in conn.execute(sql).fetchall()]
+            cols = ("session_id", "status", "program_name", "host_name", "open_transactions",
+                    "idle_seconds", "wait_type", "lock_mode")
+            return [dict(zip(cols, row)) for row in conn.execute(sql).fetchall()]
     except Exception as exc:
-        logging.warning(f"_dbmatrix_find_orphan_sessions failed: {type(exc).__name__}: {exc}")
+        logging.warning(f"_dbmatrix_find_lock_holders failed: {type(exc).__name__}: {exc}")
         return None
 
 
 def _dbmatrix_clear_orphan_sessions() -> Dict[str, Any]:
-    """Find and KILL orphaned sessions per _dbmatrix_find_orphan_sessions's profile. Never raises."""
-    result: Dict[str, Any] = {"found": [], "killed": [], "kill_errors": {}, "error": None}
-    sessions = _dbmatrix_find_orphan_sessions()
-    if sessions is None:
-        result["error"] = "orphan session check failed (database unreachable)"
-        return result
-    result["found"] = sessions
-    for session_id in sessions:
-        try:
-            with _dbmatrix_connect(autocommit=True) as conn:
-                conn.execute(f"KILL {session_id};")
-            result["killed"].append(session_id)
-        except Exception as exc:
-            result["kill_errors"][session_id] = type(exc).__name__
+    """KILL every session holding a lock that would block the scenario. Demo database: the scenario running
+    outranks whatever else holds those tables. Never raises; `remaining` is what survived the last pass."""
+    result: Dict[str, Any] = {"found": [], "killed": [], "kill_errors": {}, "error": None, "holders": [], "remaining": []}
+    for _ in range(DBMATRIX_CLEAR_PASSES):
+        holders = _dbmatrix_find_lock_holders()
+        if holders is None:
+            result["error"] = "lock holder check failed (database unreachable)"
+            return result
+        result["remaining"] = [h["session_id"] for h in holders]
+        if not holders:
+            return result
+        for holder in holders:
+            sid = int(holder["session_id"])
+            if sid not in result["found"]:
+                result["found"].append(sid)
+                result["holders"].append(holder)
+            try:
+                with _dbmatrix_connect(autocommit=True) as conn:
+                    conn.execute(f"KILL {sid};")
+                if sid not in result["killed"]:
+                    result["killed"].append(sid)
+            except Exception as exc:
+                result["kill_errors"][sid] = type(exc).__name__
+        time.sleep(1)
+    final = _dbmatrix_find_lock_holders()
+    result["remaining"] = [h["session_id"] for h in final] if final is not None else result["remaining"]
     return result
 
 
@@ -1879,6 +1897,11 @@ def _dbmatrix_worker(name: str) -> None:
                             break
                         if "1222" in str(exc):
                             st["stats"]["drop_lock_timeouts"] = st["stats"].get("drop_lock_timeouts", 0) + 1
+                            if st["stats"]["drop_lock_timeouts"] <= 2 or st["stats"]["drop_lock_timeouts"] % 3 == 0:
+                                cleared = _dbmatrix_clear_orphan_sessions()
+                                st["stats"]["drop_blockers"] = cleared["holders"]
+                                logging.warning(f"plan-regression DROP INDEX blocked (timeout #"
+                                                f"{st['stats']['drop_lock_timeouts']}); killed lock holders: {cleared}")
                         else:
                             _dbmatrix_record_error(name, exc)
                         st["stop_event"].wait(timeout=3)
