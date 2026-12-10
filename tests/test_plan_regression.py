@@ -112,6 +112,28 @@ def test_plan_regression_kills_lock_holder_and_drops_index():
 
 
 @_live
+def test_plan_regression_watcher_kills_holder_that_arrives_mid_run():
+    """A lock taken after the pre-flight clear is killed while the DROP waits, and the index still drops."""
+    resp = requests.post(f"{API}/plan-regression/start", params={"duration": 90}, timeout=10)
+    assert resp.status_code == 200, resp.text
+    time.sleep(5)
+    blocker = pyodbc.connect(CONNECTION_STRING, autocommit=False)
+    try:
+        blocker.execute("BEGIN TRAN; SELECT TOP 1 * FROM BankTransactions WITH (TABLOCKX, HOLDLOCK);")
+        time.sleep(60)
+        snap = requests.get(f"{API}/plan-regression/status", timeout=10).json()
+        assert snap["stats"].get("index_dropped") is True, snap
+        assert snap["stats"].get("drop_watcher_kills", 0) >= 1, snap
+    finally:
+        try:
+            blocker.close()
+        except Exception:
+            pass  # already severed by the KILL
+    _wait_until_idle()
+    assert requests.get(f"{API}/plan-regression/status", timeout=10).json()["index_present"] is True
+
+
+@_live
 @pytest.mark.parametrize("profile", ["async_network_io", "idle_in_transaction"])
 def test_dbmatrix_clear_kills_any_lock_holder(profile):
     """The clear kills every session holding a lock on BankTransactions, whatever its state: an undrained

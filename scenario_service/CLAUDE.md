@@ -48,8 +48,8 @@ endpoints (plus the `index.html` UI):
   scan joining `BankTransactions`/`Merchants` (max 5 min), and `IX_BankTxn_Account` dropped with an account-lookup driver
   (default 7 min, max 10 min). One at a time, never alongside db-360. The index is always recreated on stop, expiry, and
   shutdown; `reset` recreates it even when nothing is running (recovery if the pod was killed mid-run). `plan-regression`
-  retries the `DROP INDEX` (5 s lock timeout per attempt, every ~3 s) until its window ends, because other queries scanning
-  `BankTransactions` can hold the schema lock; check `stats.index_dropped`, `drop_attempts`, `drop_lock_timeouts` in status
+  retries the `DROP INDEX` (30 s lock timeout per attempt) until its window ends, because other queries scanning
+  `BankTransactions` can hold the schema lock; check `stats.index_dropped`, `drop_attempts`, `drop_lock_timeouts`, `drop_watcher_kills` in status
   (never dropped = nothing ran). It first runs the lookup once a second for up to 150 s (New Relic's top-query collector
   reports 60 s deltas, so the plan needs two scrapes) with the index in place, so monitoring records the index-seek plan
   before the drop and shows the later scan as a plan-hash change (`stats.phase`: baseline, dropping, regression;
@@ -61,7 +61,9 @@ endpoints (plus the `index.html` UI):
   sessions (an `ASYNC_NETWORK_IO` result set, or a sleeping session with an open transaction, e.g. a db-360 contender that
   outlived `_shutdown_db360`) silently blocked every `DROP INDEX` retry for a whole run; the same clear runs at the end of
   `_shutdown_db360` and again from the plan-regression drop-retry loop (timeouts 1, 2, then every 3rd), which records what it
-  killed in `stats.drop_blockers`. It records what it found/killed in `preflight_orphan_check`/`postflight_orphan_check` in `/status`
+  killed in `stats.drop_blockers`. A waiting `DROP INDEX` holds its place in SQL Server's lock queue, so new queries queue behind it and
+  only the sessions already holding locks matter; `_dbmatrix_watch_drop` kills those (after a 3 s grace, then every ~1 s, never the
+  drop's own session; its holder query must not call `OBJECT_ID()`, which needs a schema-stability lock and hangs behind the waiting drop) while the drop waits, instead of racing a fresh 5 s attempt against the app's reconnects. It records what it found/killed in `preflight_orphan_check`/`postflight_orphan_check` in `/status`
   (`remaining` lists anything that survived). Killed app sessions (e.g. transaction-service) reconnect on their own. `/db-matrix/reset`
   runs the same clear before restoring the index. Detection query notes, both confirmed live against real stuck sessions
   in sandbox: `sys.dm_exec_requests.wait_time` is the *current* wait instance's duration, not the request's total age — it

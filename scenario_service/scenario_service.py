@@ -1779,11 +1779,14 @@ def _dbmatrix_restore_index() -> Optional[str]:
 
 
 DBMATRIX_CLEAR_PASSES = 3  # a killed holder's connection pool can reacquire a lock before the next pass
+DBMATRIX_DROP_LOCK_TIMEOUT_MS = 30000
+DBMATRIX_DROP_GRACE_SECONDS = 3
 
 
-def _dbmatrix_find_lock_holders() -> Optional[List[Dict[str, Any]]]:
+def _dbmatrix_find_lock_holders(exclude_spid: Optional[int] = None) -> Optional[List[Dict[str, Any]]]:
     """Every other session holding a granted OBJECT lock on BankTransactions/Merchants, whatever its state.
-    Any such lock blocks the index drop. None if the database can't be reached."""
+    Any such lock blocks the index drop. None if the database can't be reached. Resolves the tables through
+    sys.objects, not OBJECT_ID(): OBJECT_ID needs a schema-stability lock and hangs behind a waiting DROP INDEX."""
     sql = """
         SELECT DISTINCT s.session_id, s.status, s.program_name, s.host_name, s.open_transaction_count,
                DATEDIFF(SECOND, s.last_request_end_time, GETDATE()) AS idle_seconds,
@@ -1791,29 +1794,33 @@ def _dbmatrix_find_lock_holders() -> Optional[List[Dict[str, Any]]]:
         FROM sys.dm_tran_locks AS l
         INNER JOIN sys.dm_exec_sessions AS s ON s.session_id = l.request_session_id
         LEFT JOIN sys.dm_exec_requests AS r ON r.session_id = s.session_id
+        INNER JOIN sys.objects AS o ON o.object_id = l.resource_associated_entity_id
+        INNER JOIN sys.schemas AS sc ON sc.schema_id = o.schema_id
         WHERE l.resource_type = 'OBJECT'
           AND l.resource_database_id = DB_ID()
-          AND l.resource_associated_entity_id IN (OBJECT_ID('dbo.BankTransactions'), OBJECT_ID('dbo.Merchants'))
+          AND sc.name = 'dbo' AND o.name IN ('BankTransactions', 'Merchants')
           AND l.request_status = 'GRANT'
           AND s.is_user_process = 1
-          AND s.session_id <> @@SPID;
+          AND s.session_id <> @@SPID
+          AND s.session_id <> ?;
     """
     try:
         with _dbmatrix_connect(autocommit=True) as conn:
             cols = ("session_id", "status", "program_name", "host_name", "open_transactions",
                     "idle_seconds", "wait_type", "lock_mode")
-            return [dict(zip(cols, row)) for row in conn.execute(sql).fetchall()]
+            return [dict(zip(cols, row)) for row in conn.execute(sql, exclude_spid or 0).fetchall()]
     except Exception as exc:
         logging.warning(f"_dbmatrix_find_lock_holders failed: {type(exc).__name__}: {exc}")
         return None
 
 
-def _dbmatrix_clear_orphan_sessions() -> Dict[str, Any]:
+def _dbmatrix_clear_orphan_sessions(exclude_spid: Optional[int] = None,
+                                    passes: int = DBMATRIX_CLEAR_PASSES) -> Dict[str, Any]:
     """KILL every session holding a lock that would block the scenario. Demo database: the scenario running
     outranks whatever else holds those tables. Never raises; `remaining` is what survived the last pass."""
     result: Dict[str, Any] = {"found": [], "killed": [], "kill_errors": {}, "error": None, "holders": [], "remaining": []}
-    for _ in range(DBMATRIX_CLEAR_PASSES):
-        holders = _dbmatrix_find_lock_holders()
+    for _ in range(passes):
+        holders = _dbmatrix_find_lock_holders(exclude_spid)
         if holders is None:
             result["error"] = "lock holder check failed (database unreachable)"
             return result
@@ -1833,9 +1840,21 @@ def _dbmatrix_clear_orphan_sessions() -> Dict[str, Any]:
             except Exception as exc:
                 result["kill_errors"][sid] = type(exc).__name__
         time.sleep(1)
-    final = _dbmatrix_find_lock_holders()
+    final = _dbmatrix_find_lock_holders(exclude_spid)
     result["remaining"] = [h["session_id"] for h in final] if final is not None else result["remaining"]
     return result
+
+
+def _dbmatrix_watch_drop(done: threading.Event, drop_spid: int, stats: Dict[str, Any]) -> None:
+    """Kill holders still in the way while the DROP waits in the lock queue; see CLAUDE.md."""
+    if done.wait(DBMATRIX_DROP_GRACE_SECONDS):
+        return
+    while not done.is_set():
+        cleared = _dbmatrix_clear_orphan_sessions(exclude_spid=drop_spid, passes=1)
+        if cleared["killed"]:
+            stats["drop_watcher_kills"] = stats.get("drop_watcher_kills", 0) + len(cleared["killed"])
+            stats["drop_blockers"] = cleared["holders"]
+        done.wait(1)
 
 
 def _dbmatrix_worker(name: str) -> None:
@@ -1885,11 +1904,17 @@ def _dbmatrix_worker(name: str) -> None:
                 dropped = False
                 while not dropped and not _dbmatrix_should_stop(name):
                     st["stats"]["drop_attempts"] = st["stats"].get("drop_attempts", 0) + 1
+                    done = threading.Event()
+                    watcher = None
                     try:
                         with _dbmatrix_connect(autocommit=True) as conn:
                             st["conn"] = conn
-                            conn.timeout = 30
-                            conn.execute("SET LOCK_TIMEOUT 5000;")
+                            conn.timeout = DBMATRIX_DROP_LOCK_TIMEOUT_MS // 1000 + 10
+                            conn.execute(f"SET LOCK_TIMEOUT {DBMATRIX_DROP_LOCK_TIMEOUT_MS};")
+                            drop_spid = conn.execute("SELECT @@SPID;").fetchone()[0]
+                            watcher = threading.Thread(target=_dbmatrix_watch_drop,
+                                                       args=(done, drop_spid, st["stats"]), daemon=True)
+                            watcher.start()
                             conn.execute(DBMATRIX_DROP_INDEX_SQL)
                         dropped = True
                     except Exception as exc:
@@ -1906,6 +1931,9 @@ def _dbmatrix_worker(name: str) -> None:
                             _dbmatrix_record_error(name, exc)
                         st["stop_event"].wait(timeout=3)
                     finally:
+                        done.set()
+                        if watcher:
+                            watcher.join(timeout=10)
                         st["conn"] = None
                 st["stats"]["index_dropped"] = dropped
                 if dropped:
