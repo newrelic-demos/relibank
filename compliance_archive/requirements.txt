@@ -1,5 +1,5 @@
-fastapi>=0.141.1
-uvicorn[standard]>=0.52.1
-httpx>=0.28.1
+fastapi>=0.167.0
+uvicorn[standard]>=0.56.0
+httpx>=0.29.0
 newrelic==14.4.0
-opentelemetry-proto>=1.27.0
+opentelemetry-proto>=1.46.1

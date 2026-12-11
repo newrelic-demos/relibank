@@ -1,14 +1,14 @@
-fastapi>=0.162.2
-uvicorn[standard]>=0.54.0
-httpx>=0.28.1
-pydantic>=2.14.3
+fastapi>=0.167.0
+uvicorn[standard]>=0.56.0
+httpx>=0.29.0
+pydantic>=2.14.4
 # Floor, not a cap — needs LangChain/LangGraph agentic instrumentation (GA'd in 11.4.0);
 # 13.6.1 is the version confirmed working live in sandbox.
 newrelic>=13.6.1
 gunicorn>=23.0.0,<24
-openai>=3.46.0
+openai>=3.66.0
 # fastmcp>=2.11.3  # Removed - using only Azure agents
-langgraph>=1.2.20
-langchain-core>=1.7.6
-langchain-openai>=1.7.4
-langchain>=1.4.9
+langgraph>=1.3.2
+langchain-core>=1.9.4
+langchain-openai>=1.8.8
+langchain>=1.6.0
