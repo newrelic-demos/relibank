@@ -2,6 +2,6 @@ fastapi>=0.162.2
 uvicorn[standard]>=0.54.0
 pydantic>=2.14.3
 pydantic[email]>=2.14.3
-newrelic==14.2.0
+newrelic==14.4.0
 python-multipart>=0.0.33
 psycopg2-binary>=2.9.13
