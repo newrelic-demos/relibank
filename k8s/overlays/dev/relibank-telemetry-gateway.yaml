@@ -1,6 +1,6 @@
 # relibank-telemetry-gateway (NR-638736): receives logs from external producers and fans them out to New Relic and
-# compliance-archive. Local development only: this lives in the dev overlay on purpose, so k8s/base and the
-# azure-prod render stay unchanged (AKS gets it from Terraform).
+# compliance-archive. Local development only: this lives in the dev overlay on purpose, so k8s/base stays
+# unchanged (AKS gets it from Terraform).
 apiVersion: apps/v1
 kind: Deployment
 metadata:

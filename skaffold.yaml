@@ -185,7 +185,6 @@ manifests:
   kustomize:
     paths:
     - "k8s/overlays/dev"
-    # - "k8s/overlays/azure-prod"
 
 deploy:
   helm:
@@ -335,19 +334,3 @@ profiles:
     kustomize:
       paths:
       - "k8s/overlays/dev"
-
-# Define a profile for your production environment
-- name: azure-prod
-  build:
-    artifacts:
-    - image: mssql-custom
-      context: transaction_service/mssql
-      docker:
-        dockerfile: Dockerfile
-      platforms:
-      - linux/amd64
-  # FIX: Override the 'manifests' block instead of the 'deploy' block
-  manifests:
-    kustomize:
-      paths:
-      - "k8s/overlays/azure-prod"
