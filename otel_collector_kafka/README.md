@@ -184,9 +184,6 @@ env:
 ```bash
 # Deploy to local Kubernetes
 skaffold dev
-
-# Deploy to production
-skaffold run -p azure-prod
 ```
 
 ## Metrics Collected

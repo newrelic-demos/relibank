@@ -66,7 +66,7 @@ MSSQL_NEWRELIC_PASSWORD=YourStrong@Password!
 
 A pre-build hook on the first artifact in `skaffold.yaml` invokes [`scripts/generate-nrdot-env.sh`](scripts/generate-nrdot-env.sh), which sources `skaffold.env` and writes `k8s/base/infrastructure/newrelic/nrdot-mssql.env` (gitignored, contains real credentials) before kustomize render. If the build cache hit causes the hook to skip and you've deleted the env file, run the generator manually or use `skaffold dev --cache-artifacts=false` once. See [`nrdot-mssql.env.example`](k8s/base/infrastructure/newrelic/nrdot-mssql.env.example) for the full variable mapping.
 
-For CI/CD (GitHub Actions), add `MSSQL_NEWRELIC_PASSWORD` to the `events` environment secrets — the workflow already includes it in the `skaffold.env` creation step and generates `nrdot-mssql.env` directly via its own step (independent of the build hook).
+For CI/CD (GitHub Actions), add `MSSQL_NEWRELIC_PASSWORD` to the GitHub environment secrets for the environment the workflow targets (`sandbox`, `staging`, or `prod`) — the workflow already includes it in the `skaffold.env` creation step and generates `nrdot-mssql.env` directly via its own step (independent of the build hook).
 
 ### Deploy Everything
 Note - all secrets and configs are managed under `k8s/base/configs/*`
@@ -102,10 +102,6 @@ The project uses Kustomize overlays for different environments:
 **Local Development:**
 - Uses Minikube's built-in "standard" storage class
 - Deploys with `skaffold dev`
-
-**Azure Staging:**  
-- Uses "azure-disk" storage class for AKS
-- Deploys with `skaffold dev -p staging`
 
 ## Chaos Engineering
 

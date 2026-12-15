@@ -1,5 +1,5 @@
 # compliance-archive (NR-638736): stand-in for a third-party audit-log archive. Local development only: this lives in
-# the dev overlay on purpose, so k8s/base and the azure-prod render stay unchanged (AKS gets it from Terraform).
+# the dev overlay on purpose, so k8s/base stays unchanged (AKS gets it from Terraform).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
