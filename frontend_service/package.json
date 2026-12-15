@@ -25,7 +25,7 @@
     "@emotion/styled": "^11.14.1",
     "@mui/icons-material": "^7.3.11",
     "@mui/material": "^7.3.11",
-    "@newrelic/browser-agent": "^1.324.1",
+    "@newrelic/browser-agent": "^1.325.0",
     "@react-router/node": "^7.18.5",
     "@react-router/serve": "^7.18.5",
     "isbot": "^5.2.2",

@@ -1,9 +1,9 @@
-locust>=2.47.0
-fastapi>=0.162.2
-uvicorn[standard]>=0.54.0
-kubernetes>=37.0.2
-python-multipart>=0.0.33
-pyyaml>=6.0.3
+locust>=2.48.0
+fastapi>=0.167.0
+uvicorn[standard]>=0.56.0
+kubernetes>=37.0.3
+python-multipart>=0.0.34
+pyyaml>=6.0.4
 gunicorn>=23.0.0,<24
-httpx==0.28.1
+httpx==0.29.0
 pyodbc>=5.5.0
