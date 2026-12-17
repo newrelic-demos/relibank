@@ -98,3 +98,12 @@ Rate limiting prevents abuse of chaos experiments:
 - **Applies to**: Both pod chaos and stress chaos experiments
 - **Check status**: `GET /api/chaos-rate-limit-status`
 - **Reset (admin)**: `POST /api/chaos-rate-limit-reset`
+
+### 🧭 Design notes
+
+**Locust runs in a subprocess.** Importing `locust` gevent-patches the whole process (`monkey.patch_all()` replaces `threading`, `socket` and `ssl`). In the runner that starves the thread-based db-matrix and db-360 workers, which then never get scheduled again, and it breaks the Kubernetes client calls behind the chaos and stress triggers. The patching lasts until the pod restarts, so a single bad call to `/run_locust` is enough. `POST /api/run_locust/{file}` therefore:
+- accepts only a plain `name.py` that exists in `scenario_service/locust` (anything else gets a 404 or 422 before Locust is touched),
+- starts Locust with `python -m locust` as a child process and returns straight away with its pid (a second call gets a 409 while a run is active),
+- caps `num_users` at 100 and fails with a 500 if `LOCUST_HOST` is not set.
+
+Never import `locust` in `scenario_service.py`.
