@@ -1,11 +1,7 @@
-# NOTE: importing `locust` at module level pulls in gevent and triggers
-# `monkey.patch_all()`, which replaces stdlib `threading` / `socket` /
-# `ssl` with green-thread equivalents. That breaks db-360's pyodbc workers
-# (they become greenlets and block the event loop on each blocking SQL call).
-# `locust.main` is only needed inside the /run_locust handler — defer the
-# import to that callsite so gevent never patches this process for the
-# common case where Locust isn't being used.
+# NOTE: never import `locust` in this process: it gevent-patches threading, sockets and ssl.
+# /run_locust runs it in a subprocess instead (see README.md, Design notes).
 import os
+import subprocess
 import uuid
 import yaml
 from pathlib import Path
@@ -14,7 +10,7 @@ import asyncio
 import logging
 import threading
 import time
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import FastAPI, Request, HTTPException, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 from typing import Dict, Any, List, Optional
 from kubernetes import client, config
@@ -864,61 +860,61 @@ async def reset_chaos_rate_limit():
     }
 
 
+LOCUST_DIR = Path(__file__).parent / "locust"
+MAX_LOCUST_USERS = 100
+LOCUST_RUN = {"proc": None}
+LOCUST_RUN_LOCK = threading.Lock()
+
+
+def _locust_response(status_code: int, status: str, message: str, **extra):
+    # The UI card reads status/message/output from the body, so keep that shape on errors too.
+    return JSONResponse(
+        status_code=status_code, content={"status": status, "message": message, "output": message, **extra}
+    )
+
+
 @app.post("/scenario-runner/api/run_locust/{locustfile_name}")
-async def run_locust_test(locustfile_name: str, num_users: int = 1):
-    """
-    Triggers a Locust load test from the command line.
-    
-    Note: In a production environment, running this with subprocess is not recommended.
-    A better solution would be to create a Kubernetes Job. This method is for
-    demonstration and development purposes.
-    """
-    # Create a list of arguments to pass to Locust's main function
-    locust_args = [
-        "locust",  # The first argument is the program name itself
-        "-f", f"locust/{locustfile_name}",
-        "--host", os.environ.get("LOCUST_HOST"),
-        "--users", str(num_users),
-        "--spawn-rate", "10",
-        "--run-time", "1m",
-        "--headless"
-    ]
-    
-    # Save the original sys.argv and then replace it with our arguments
-    original_argv = sys.argv
-    sys.argv = locust_args
-    
-    # Create a dummy function to replace sys.exit
-    def dummy_exit(code=0):
-        if code != 0:
-            raise RuntimeError(f"Locust exited with non-zero code {code}")
-        
-    original_exit = sys.exit
-    sys.exit = dummy_exit
-    
-    try:
-        # Deferred import: pulling in locust monkey-patches threading via
-        # gevent process-wide. Acceptable here because /run_locust is the
-        # only flow that actually needs Locust, and once invoked the process
-        # is dedicated to that run.
-        from locust import main as locust_main
-        locust_main.main()
-        return {
-            "status": "success",
-            "message": f"Locust test '{locustfile_name}' started successfully.",
-            "output": "Locust output is not captured when run this way."
-        }
-    except Exception:
-        logging.exception(f"Error running Locust test '{locustfile_name}'")
-        return {
-            "status": "error",
-            "message": f"Failed to start Locust test '{locustfile_name}'. See server logs for details.",
-            "output": "Locust test failed. See server logs for details."
-        }
-    finally:
-        # Restore sys.argv and sys.exit to their original states
-        sys.argv = original_argv
-        sys.exit = original_exit
+async def run_locust_test(locustfile_name: str, num_users: int = Query(1, ge=1, le=MAX_LOCUST_USERS)):
+    """Start a Locust load test from scenario_service/locust in a subprocess."""
+    # Look the name up among the files that exist; the path passed to Locust never comes from the request.
+    locustfile = {f.name: f for f in LOCUST_DIR.glob("*.py")}.get(locustfile_name)
+    if locustfile is None:
+        return _locust_response(404, "error", "Locustfile not found.")
+    host = os.environ.get("LOCUST_HOST")
+    if not host:
+        return _locust_response(500, "error", "LOCUST_HOST is not configured.")
+
+    with LOCUST_RUN_LOCK:
+        running = LOCUST_RUN["proc"]
+        if running is not None and running.poll() is None:
+            return _locust_response(409, "error", "A Locust test is already running.", pid=running.pid)
+        try:
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "locust",
+                    "-f",
+                    str(locustfile),
+                    "--host",
+                    host,
+                    "--users",
+                    str(num_users),
+                    "--spawn-rate",
+                    "10",
+                    "--run-time",
+                    "1m",
+                    "--headless",
+                ]
+            )
+        except Exception:
+            logging.exception(f"Error starting Locust test '{locustfile_name}'")
+            return _locust_response(
+                500, "error", f"Failed to start Locust test '{locustfile_name}'. See server logs for details."
+            )
+        LOCUST_RUN["proc"] = proc
+    threading.Thread(target=proc.wait, name="locust-reaper", daemon=True).start()
+    return _locust_response(200, "success", f"Locust test '{locustfile_name}' started successfully.", pid=proc.pid)
 
 @app.get("/scenario-runner")
 async def ok():

@@ -37,6 +37,7 @@ on:
           - telemetry-gateway-validation
           - competing_query
           - plan_regression
+          - run_locust_hardening
       target_color:
         description: 'Color to direct scenario-UI checks at (sends X-Test-Env). Empty = active color.'
         required: false
@@ -75,7 +76,7 @@ jobs:
   python-tests:
     runs-on: ubuntu-latest
     environment: ${{ inputs.target_environment || 'prod' }}
-    if: ${{ inputs.test_suite == 'all' || inputs.test_suite == 'e2e' || inputs.test_suite == 'scenario' || inputs.test_suite == 'payment' || inputs.test_suite == 'smoke' || inputs.test_suite == 'kafka-zookeeper-resilience' || inputs.test_suite == 'kafka-broker-monitoring' || inputs.test_suite == 'ebpf-dns-errors' || inputs.test_suite == 'ai_monitoring' || inputs.test_suite == 'azure_function' || inputs.test_suite == 'mssql_stored_procedures' || inputs.test_suite == 'telemetry-gateway-validation' || inputs.test_suite == 'competing_query' || inputs.test_suite == 'plan_regression' || inputs.test_suite == '' }}
+    if: ${{ inputs.test_suite == 'all' || inputs.test_suite == 'e2e' || inputs.test_suite == 'scenario' || inputs.test_suite == 'payment' || inputs.test_suite == 'smoke' || inputs.test_suite == 'kafka-zookeeper-resilience' || inputs.test_suite == 'kafka-broker-monitoring' || inputs.test_suite == 'ebpf-dns-errors' || inputs.test_suite == 'ai_monitoring' || inputs.test_suite == 'azure_function' || inputs.test_suite == 'mssql_stored_procedures' || inputs.test_suite == 'telemetry-gateway-validation' || inputs.test_suite == 'competing_query' || inputs.test_suite == 'plan_regression' || inputs.test_suite == 'run_locust_hardening' || inputs.test_suite == '' }}
     outputs:
       test_ab_testing: ${{ steps.individual-tests.outputs.test_ab_testing }}
       test_apm_user_tracking: ${{ steps.individual-tests.outputs.test_apm_user_tracking }}
@@ -398,6 +399,15 @@ jobs:
         run: |
           cd tests
           pytest test_plan_regression.py --tb=line
+
+      - name: Run run_locust hardening tests only
+        if: ${{ inputs.test_suite == 'run_locust_hardening' }}
+        env:
+          SCENARIO_SERVICE_URL: ${{ vars.BASE_URL }}
+          TARGET_COLOR: ${{ env.EFFECTIVE_COLOR || inputs.target_color }}
+        run: |
+          cd tests
+          pytest test_run_locust_hardening.py --tb=line
 
   frontend-tests:
     runs-on: ubuntu-latest
