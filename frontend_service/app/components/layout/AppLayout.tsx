@@ -63,14 +63,14 @@ export const AppLayout = ({ children }: { children: React.ReactNode }) => {
       <CssBaseline />
       <Box sx={{
         display: 'flex',
-        height: '100vh',
+        minHeight: '100vh',
         bgcolor: '#f8faf8'
       }}>
         <Sidebar />
-        <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', borderRadius: '0 12px 12px 0' }}>
+        <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', borderRadius: '0 12px 12px 0' }}>
           <PageContext.Provider value={{}}>
             <Header />
-            <Box sx={{ flexGrow: 1, overflow: 'auto' }}>
+            <Box sx={{ flexGrow: 1 }}>
               {children}
             </Box>
             <Footer />
