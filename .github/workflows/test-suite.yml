@@ -38,6 +38,9 @@ on:
           - competing_query
           - plan_regression
           - run_locust_hardening
+          - database
+          - database-mssql
+          - database-postgres
       target_color:
         description: 'Color to direct scenario-UI checks at (sends X-Test-Env). Empty = active color.'
         required: false
@@ -76,7 +79,7 @@ jobs:
   python-tests:
     runs-on: ubuntu-latest
     environment: ${{ inputs.target_environment || 'prod' }}
-    if: ${{ inputs.test_suite == 'all' || inputs.test_suite == 'e2e' || inputs.test_suite == 'scenario' || inputs.test_suite == 'payment' || inputs.test_suite == 'smoke' || inputs.test_suite == 'kafka-zookeeper-resilience' || inputs.test_suite == 'kafka-broker-monitoring' || inputs.test_suite == 'ebpf-dns-errors' || inputs.test_suite == 'ai_monitoring' || inputs.test_suite == 'azure_function' || inputs.test_suite == 'mssql_stored_procedures' || inputs.test_suite == 'telemetry-gateway-validation' || inputs.test_suite == 'competing_query' || inputs.test_suite == 'plan_regression' || inputs.test_suite == 'run_locust_hardening' || inputs.test_suite == '' }}
+    if: ${{ inputs.test_suite == 'all' || inputs.test_suite == 'e2e' || inputs.test_suite == 'scenario' || inputs.test_suite == 'payment' || inputs.test_suite == 'smoke' || inputs.test_suite == 'kafka-zookeeper-resilience' || inputs.test_suite == 'kafka-broker-monitoring' || inputs.test_suite == 'ebpf-dns-errors' || inputs.test_suite == 'ai_monitoring' || inputs.test_suite == 'azure_function' || inputs.test_suite == 'mssql_stored_procedures' || inputs.test_suite == 'telemetry-gateway-validation' || inputs.test_suite == 'competing_query' || inputs.test_suite == 'plan_regression' || inputs.test_suite == 'run_locust_hardening' || inputs.test_suite == 'database' || inputs.test_suite == 'database-mssql' || inputs.test_suite == 'database-postgres' || inputs.test_suite == '' }}
     outputs:
       test_ab_testing: ${{ steps.individual-tests.outputs.test_ab_testing }}
       test_apm_user_tracking: ${{ steps.individual-tests.outputs.test_apm_user_tracking }}
@@ -408,6 +411,35 @@ jobs:
         run: |
           cd tests
           pytest test_run_locust_hardening.py --tb=line
+
+      # Database-focused checks, read-only against the target color. database-mssql: schema/seed/idempotency,
+      # stored procedures and the NRDOT collector. database-postgres: nri-postgresql. database: both.
+      # The scenario suites that change a database (competing_query, plan_regression) stay separate options.
+      - name: Run database tests only
+        if: ${{ inputs.test_suite == 'database' || inputs.test_suite == 'database-mssql' || inputs.test_suite == 'database-postgres' }}
+        env:
+          SUITE: ${{ inputs.test_suite }}
+          RELIBANK_URL: ${{ vars.BASE_URL }}
+          BASE_URL: ${{ vars.BASE_URL }}
+          ACCOUNTS_SERVICE_URL: ${{ vars.BASE_URL }}
+          TRANSACTION_SERVICE_URL: ${{ vars.BASE_URL }}
+          NEW_RELIC_USER_API_KEY: ${{ secrets.NR_USER_API_KEY }}
+          NEW_RELIC_ACCOUNT_ID: ${{ vars.NR_ACCOUNT_ID }}
+          APP_NAME: ${{ vars.APP_NAME }}
+          TARGET_COLOR: ${{ env.EFFECTIVE_COLOR || inputs.target_color }}
+          DB_SERVER: ${{ secrets.DB_SERVER || '127.0.0.1' }}
+          DB_USERNAME: ${{ secrets.DB_USERNAME || secrets.MSSQL_SA_USER }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD || secrets.MSSQL_SA_PASSWORD }}
+        run: |
+          cd tests
+          MSSQL=(test_ledger_seed_and_idempotency.py test_mssql_stored_procedures.py test_nrdot_mssql_collector.py)
+          POSTGRES=(test_nri_postgresql.py)
+          case "$SUITE" in
+            database-mssql)    FILES=("${MSSQL[@]}") ;;
+            database-postgres) FILES=("${POSTGRES[@]}") ;;
+            database)          FILES=("${MSSQL[@]}" "${POSTGRES[@]}") ;;
+          esac
+          pytest "${FILES[@]}" --tb=line --timeout=300
 
   frontend-tests:
     runs-on: ubuntu-latest

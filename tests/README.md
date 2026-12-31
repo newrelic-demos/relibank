@@ -42,6 +42,7 @@ export RELIBANK_URL="http://your-server.example.com"
 | `test_ab_testing_scenarios.py` | A/B testing scenarios | LCP slowness (percentage-based and cohort-based), 11 hardcoded test users, cohort assignment, deterministic distribution |
 | `test_stress_scenarios.py` | Stress chaos experiments | CPU stress, memory stress, combined stress testing with Chaos Mesh |
 | `test_kafka_broker_monitoring.py` | Kafka broker/cluster/topic telemetry freshness | Post-deploy checks that `kafka.broker.uptime`, `kafka.brokers`, `kafka.prod.msg.count` are flowing within the last few minutes, not just present historically |
+| `test_ledger_seed_and_idempotency.py` | Transaction DB schema | `init.sql` re-runs cleanly, duplicate idempotency key rejected, seeded accounts 54321/98766/67891 keep their balance after a rebuild (needs MSSQL on localhost:1433) |
 | `test_mssql_stored_procedures.py` | MSSQL stored procedure QPM visibility | `sp_CalculateSpendingVelocity`, `sp_RebuildAccountLedgerBalance`, `sp_ProcessDueRecurringPayments` appear in `DbServerTopProcedure`; execution-plan collection (`DbServerQueryPlan`) is populated |
 | `telemetry_gateway_validation/` | Telemetry gateway path (NR-638736), run with the `telemetry-gateway-validation` option of the test-suite workflow | Archive-throttling API, compliance-archive 200/429/503 and events, `/otlp/` token check, and a read-only New Relic check of a throttling run (baseline, each failure stage by its deadline, recovery, negative control). Left out of the workflow's `all` option, but a local `./run_tests.sh -t all` does collect it. See `../docs/TELEMETRY_PIPELINE_SCENARIO.md` |
 | `test_ebpf_dns_errors.py` | eBPF agent freshness and DNS error regression guard | Post-deploy checks that the eBPF agent is reporting, there are no non-NXDOMAIN DNS errors, and `collector.newrelic.com` NXDOMAIN answers stay under the `ndots` alert threshold (only meaningful once `ndots: 2` is live in that environment) |
@@ -246,6 +247,11 @@ input if provided (a `Deploy ReliBank` post-deploy run passes the just-deployed 
 **Scenario-UI expectation** is derived the same way: `test-suite.yml` sets `SCENARIO_UI_ENABLED` from
 `target_environment` (`prod` → off, else on), matching how Terraform derives the deployed value, so
 `test_scenario_service.py::test_scenario_ui_flag_controls_webpage` asserts the right state per env.
+
+**Database suites:** the `test-suite.yml` options `database-mssql`, `database-postgres` and `database` (both) run only the
+read-only database checks: `test_ledger_seed_and_idempotency.py`, `test_mssql_stored_procedures.py` and
+`test_nrdot_mssql_collector.py` for MSSQL, and `test_nri_postgresql.py` for Postgres. The scenario suites that change a
+database (`competing_query`, `plan_regression`) remain their own options.
 
 **Local runs** (`skaffold dev` / `run_tests.sh`) are single-color — leave `TARGET_COLOR` unset and these
 layers are no-ops (no header; `DB_SERVER` defaults to localhost; NR filters render empty).
