@@ -102,6 +102,14 @@ GO
 USE RelibankDB;
 GO
 
+-- A filtered index (IX_Transactions_IdempotencyKey below) makes SQL Server reject any INSERT, UPDATE or
+-- DELETE on Transactions from a session or stored procedure that has QUOTED_IDENTIFIER OFF, and sqlcmd
+-- without -I starts with it OFF. Set it ON once here, so the index can be created, this script's own
+-- inserts work, and the procedures below (for example sp_ProcessDueRecurringPayments, which inserts into
+-- Transactions) are created with it ON. The script has no double-quoted strings, so ON changes nothing else.
+SET QUOTED_IDENTIFIER ON;
+GO
+
 -- Create the Transactions table
 IF NOT EXISTS (SELECT * FROM sysobjects WHERE name='Transactions' and xtype='U')
 BEGIN
@@ -363,6 +371,57 @@ BEGIN
     FROM Ledger;
     PRINT 'Backfilled InitialSeedBalance Transactions for existing Ledger accounts';
 END;
+GO
+
+-- Payment write support (additive only; safe to run again).
+-- IdempotencyKey: one key per payment, stored on the debit row only (the credit row's key stays NULL), so one
+-- unique index is enough. TransferGroupId links the debit and credit rows of one payment.
+IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('Transactions') AND name = 'IdempotencyKey')
+BEGIN
+    ALTER TABLE Transactions ADD IdempotencyKey VARCHAR(100) NULL;
+    PRINT 'Added IdempotencyKey column to Transactions table';
+END;
+GO
+
+IF NOT EXISTS (SELECT * FROM sys.columns WHERE object_id = OBJECT_ID('Transactions') AND name = 'TransferGroupId')
+BEGIN
+    ALTER TABLE Transactions ADD TransferGroupId UNIQUEIDENTIFIER NULL;
+    PRINT 'Added TransferGroupId column to Transactions table';
+END;
+GO
+
+-- Separate batch from the ALTERs above, so the columns exist when this is compiled.
+IF NOT EXISTS (SELECT * FROM sys.indexes WHERE object_id = OBJECT_ID('Transactions') AND name = 'IX_Transactions_IdempotencyKey')
+BEGIN
+    CREATE UNIQUE INDEX IX_Transactions_IdempotencyKey ON Transactions (IdempotencyKey) WHERE IdempotencyKey IS NOT NULL;
+    PRINT 'Created IX_Transactions_IdempotencyKey';
+END;
+GO
+
+-- Account history queries (WHERE AccountID = ? ORDER BY Timestamp) stay fast as Transactions grows.
+IF NOT EXISTS (SELECT * FROM sys.indexes WHERE object_id = OBJECT_ID('Transactions') AND name = 'IX_Transactions_AccountID_Timestamp')
+BEGIN
+    CREATE INDEX IX_Transactions_AccountID_Timestamp ON Transactions (AccountID, Timestamp) INCLUDE (Amount, Direction, Status);
+    PRINT 'Created IX_Transactions_AccountID_Timestamp';
+END;
+GO
+
+-- Accounts that are in the Accounts seed (accounts_service/postgres/init.sql) but had no Ledger row, so they
+-- showed a balance of 0.0. Each needs a Ledger row and an InitialSeedBalance Transactions row: the Ledger row
+-- alone would be replaced by just the payments at the next sp_RebuildAccountLedgerBalance run. The backfill
+-- above runs only once per database, so each account gets its own guarded insert here.
+DECLARE @MissingLedger TABLE (AccountID INT PRIMARY KEY, Balance DECIMAL(19, 4));
+INSERT INTO @MissingLedger (AccountID, Balance) VALUES (54321, 2500.75), (98766, 3200.00), (67891, 1500.00);
+
+INSERT INTO Ledger (AccountID, CurrentBalance)
+SELECT m.AccountID, m.Balance
+FROM @MissingLedger m
+WHERE NOT EXISTS (SELECT 1 FROM Ledger l WHERE l.AccountID = m.AccountID);
+
+INSERT INTO Transactions (EventType, BillID, Amount, Currency, AccountID, Timestamp, Direction)
+SELECT 'InitialSeedBalance', 'SEED-' + CAST(m.AccountID AS VARCHAR(20)), m.Balance, 'USD', m.AccountID, 0, 'C'
+FROM @MissingLedger m
+WHERE NOT EXISTS (SELECT 1 FROM Transactions t WHERE t.AccountID = m.AccountID AND t.EventType = 'InitialSeedBalance');
 GO
 
 -- Create a new table to store recurring payment schedules
